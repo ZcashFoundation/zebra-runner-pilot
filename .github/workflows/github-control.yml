@@ -1,6 +1,12 @@
 name: Zebra GitHub test control
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        required: true
+        default: ubuntu-26.04
+        options: [ubuntu-26.04, ubuntu-latest-xl]
 permissions:
   contents: read
 
@@ -13,9 +19,9 @@ env:
 
 jobs:
   test:
-    name: GitHub control / ${{ matrix.change }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    name: GitHub control / ${{ inputs.runner }} / ${{ matrix.change }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-latest-xl' && 9 || 45 }}
     strategy:
       fail-fast: false
       matrix:

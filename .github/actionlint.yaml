@@ -4,3 +4,4 @@ self-hosted-runner:
     - luxor-ubuntu-large-8c-16g
     - luxor-ubuntu-large-plus-16c-32g
     - ubuntu-26.04
+    - ubuntu-latest-xl

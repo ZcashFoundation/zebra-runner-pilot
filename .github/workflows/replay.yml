@@ -18,7 +18,7 @@ on:
       runner:
         type: choice
         required: true
-        options: [luxor-ubuntu-large-plus-16c-32g, luxor-ubuntu-large-8c-16g, ubuntu-26.04]
+        options: [luxor-ubuntu-large-plus-16c-32g, luxor-ubuntu-large-8c-16g, ubuntu-26.04, ubuntu-latest-xl]
 permissions:
   contents: read
 jobs:
@@ -27,8 +27,12 @@ jobs:
       fail-fast: false
       matrix:
         suite: ${{ fromJSON(inputs.parallel_indexer && !endsWith(inputs.revision, 'seed') && '["main","indexer"]' || '["all"]') }}
-    runs-on: ${{ matrix.suite == 'indexer' && startsWith(inputs.runner, 'luxor-') && 'luxor-ubuntu-medium-4c-8g' || inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 45 || 10 }}
+    runs-on: >-
+      ${{ matrix.suite != 'indexer' && inputs.runner ||
+      startsWith(inputs.runner, 'luxor-') && 'luxor-ubuntu-medium-4c-8g' || 'ubuntu-26.04' }}
+    timeout-minutes: >-
+      ${{ inputs.runner == 'ubuntu-26.04' && 45 ||
+      inputs.runner == 'ubuntu-latest-xl' && matrix.suite != 'indexer' && 6 || 10 }}
     env:
       RUST_BACKTRACE: 1
       RUST_LIB_BACKTRACE: 1
