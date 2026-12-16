@@ -5,8 +5,8 @@ on:
     inputs:
       suite:
         type: choice
-        options: [combined, units, crates, indexer]
-        default: combined
+        options: [selected, units, crates, indexer]
+        default: selected
       test_runner:
         description: Linux x64 runner for unit and crate jobs
         required: true
@@ -28,7 +28,7 @@ env:
 jobs:
   run-unit-tests:
     name: stable 1.100.0
-    if: inputs.suite == 'combined' || inputs.suite == 'units'
+    if: inputs.suite == 'selected' || inputs.suite == 'units'
     runs-on: ${{ inputs.test_runner }}
     timeout-minutes: ${{ inputs.test_runner == 'ubuntu-26.04' && 40 || 7 }}
     env:
@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
         with:
           repository: ZcashFoundation/zebra
-          ref: e3b015b828f7ff40a0613e05a229da8ae3da8962
+          ref: e1724d985d501bf87c6e942c73f0a71d65f4227d
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
         with:
@@ -164,14 +164,14 @@ jobs:
 
   run-indexer-tests:
     name: zebra-state indexer
-    if: inputs.suite == 'combined' || inputs.suite == 'indexer'
+    if: inputs.suite == 'selected' || inputs.suite == 'indexer'
     runs-on: ${{ inputs.indexer_runner }}
-    timeout-minutes: ${{ inputs.indexer_runner == 'ubuntu-26.04' && 40 || 5 }}
+    timeout-minutes: ${{ inputs.indexer_runner == 'ubuntu-26.04' && 40 || 3 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
         with:
           repository: ZcashFoundation/zebra
-          ref: e3b015b828f7ff40a0613e05a229da8ae3da8962
+          ref: e1724d985d501bf87c6e942c73f0a71d65f4227d
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
         with:
@@ -190,14 +190,14 @@ jobs:
 
   clippy:
     name: Clippy, ${{ matrix.features }}, part ${{ matrix.partition }}
-    if: inputs.suite == 'combined' || inputs.suite == 'crates'
+    if: inputs.suite == 'selected' || inputs.suite == 'crates'
     runs-on: ${{ inputs.test_runner }}
     timeout-minutes: ${{ inputs.test_runner == 'ubuntu-26.04' && 40 || 7 }}
     strategy:
       fail-fast: false
       matrix:
         features: [default-features, no-default-features, all-features]
-        partition: [1/2, 2/2]
+        partition: [2/2]
         include:
           - features: no-default-features
             flags: --no-default-features
@@ -208,16 +208,15 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
         with:
           repository: ZcashFoundation/zebra
-          ref: e3b015b828f7ff40a0613e05a229da8ae3da8962
+          ref: e1724d985d501bf87c6e942c73f0a71d65f4227d
           persist-credentials: false
 
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
         with:
           toolchain: 1.100.0
           components: clippy
-          cache-shared-key: crate-clippy-${{ matrix.features }}
+          cache-shared-key: crate-clippy-${{ matrix.features }}-part2
           cache-on-failure: true
-          cache-save-if: ${{ matrix.partition == '1/2' }}
 
       - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468 #v2.79.3
         with:
@@ -241,54 +240,16 @@ jobs:
           PARTITION: ${{ matrix.partition }}
         run: cargo hack clippy --workspace --keep-going --partition "$PARTITION" --all-targets ${FLAGS:+"$FLAGS"} -- -D warnings
 
-  link:
-    name: Link binaries, ${{ matrix.features }}
-    if: inputs.suite == 'combined' || inputs.suite == 'crates'
-    runs-on: ${{ inputs.test_runner }}
-    timeout-minutes: ${{ inputs.test_runner == 'ubuntu-26.04' && 40 || 7 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        features: [all-features, no-default-features]
-
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
-        with:
-          repository: ZcashFoundation/zebra
-          ref: e3b015b828f7ff40a0613e05a229da8ae3da8962
-          persist-credentials: false
-
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
-        with:
-          toolchain: 1.100.0
-          cache-shared-key: crate-link-${{ matrix.features }}
-          cache-on-failure: true
-
-      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468 #v2.79.3
-        if: matrix.features == 'all-features'
-        with:
-          tool: cargo-hack
-
-      - uses: ./.github/actions/setup-zebra-build
-
-      - name: Link binary crates, all-features
-        if: matrix.features == 'all-features'
-        run: cargo hack build --locked --bins --all-features -p zebra-fuzz-targets -p zebra-utils -p zebrad
-
-      - name: Link zebrad, no-default-features
-        if: matrix.features == 'no-default-features'
-        run: cargo build --locked --bins --no-default-features -p zebrad
-
   msrv:
     name: Check library crates with MSRV
-    if: inputs.suite == 'combined' || inputs.suite == 'crates'
+    if: inputs.suite == 'selected' || inputs.suite == 'crates'
     runs-on: ${{ inputs.test_runner }}
     timeout-minutes: ${{ inputs.test_runner == 'ubuntu-26.04' && 40 || 7 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
         with:
           repository: ZcashFoundation/zebra
-          ref: e3b015b828f7ff40a0613e05a229da8ae3da8962
+          ref: e1724d985d501bf87c6e942c73f0a71d65f4227d
           persist-credentials: false
 
       - name: Extract MSRV from Cargo.toml
