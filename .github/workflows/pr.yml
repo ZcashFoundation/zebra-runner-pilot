@@ -41,7 +41,7 @@ jobs:
     if: inputs.suite == 'lint' || inputs.suite == 'both'
     name: lint clippy / ${{ matrix.type }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +70,7 @@ jobs:
   lint-crate-checks:
     if: inputs.suite == 'lint' || inputs.suite == 'both'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -90,7 +90,7 @@ jobs:
   lint-msrv:
     if: inputs.suite == 'lint' || inputs.suite == 'both'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -141,7 +141,7 @@ jobs:
   lint-check-cargo-lock:
     if: inputs.suite == 'lint' || inputs.suite == 'both'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -236,7 +236,7 @@ jobs:
     if: inputs.suite == 'test-crates' || inputs.suite == 'both'
     name: test-crates clippy / ${{ matrix.features }} / ${{ matrix.partition }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -277,7 +277,7 @@ jobs:
     if: inputs.suite == 'test-crates' || inputs.suite == 'both'
     name: test-crates link / ${{ matrix.features }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -307,7 +307,7 @@ jobs:
   test-crates-msrv:
     if: inputs.suite == 'test-crates' || inputs.suite == 'both'
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 8 || 20 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
