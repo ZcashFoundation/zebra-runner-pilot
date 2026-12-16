@@ -25,7 +25,7 @@ jobs:
     if: inputs.scope == 'all' || inputs.scope == 'docs'
     name: Book and docs
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 15 || 45 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -58,7 +58,7 @@ jobs:
     if: inputs.scope == 'all' || inputs.scope == 'docker'
     name: Docker local build and smoke test
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 15 || 45 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -74,7 +74,7 @@ jobs:
     if: inputs.scope == 'all' || inputs.scope == 'compatibility'
     name: zcashd compatibility smoke
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 15 || 45 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -98,7 +98,7 @@ jobs:
     if: inputs.scope == 'all' || inputs.scope == 'extended'
     name: Full unit, lightwalletd, and indexer tests
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 49
+    timeout-minutes: ${{ inputs.runner == 'luxor-ubuntu-large-plus-16c-32g' && 15 || 49 }}
     env:
       RUST_BACKTRACE: 1
       RUST_LIB_BACKTRACE: 1
