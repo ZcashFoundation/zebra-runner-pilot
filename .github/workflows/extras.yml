@@ -1,8 +1,12 @@
 name: Zebra runner extras
-run-name: ${{ inputs.runner }} / safe PR extras
+run-name: ${{ inputs.runner }} / ${{ inputs.scope }}
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        type: choice
+        required: true
+        options: [all, docs, extended, docker, compatibility]
       runner:
         description: Runner for these benchmark jobs
         type: choice
@@ -18,6 +22,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   docs:
+    if: inputs.scope == 'all' || inputs.scope == 'docs'
     name: Book and docs
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
@@ -29,6 +34,7 @@ jobs:
           persist-credentials: false
       - uses: jontze/action-mdbook@6c0be56d14c4bf16861b00af61f50ff7400ce502
         with:
+          token: ${{ github.token }}
           mdbook-version: ~0.5
           use-linkcheck: true
           use-mermaid: true
@@ -49,6 +55,7 @@ jobs:
           RUSTDOCFLAGS: --html-in-header katex-header.html -A rustdoc::private_intra_doc_links --cfg docsrs --show-type-layout --generate-link-to-definition --enable-index-page -Zunstable-options
 
   docker:
+    if: inputs.scope == 'all' || inputs.scope == 'docker'
     name: Docker local build and smoke test
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
@@ -64,6 +71,7 @@ jobs:
         run: docker run --rm --network none --entrypoint zebrad zebrad-runtime:pilot --version
 
   zcashd_compat:
+    if: inputs.scope == 'all' || inputs.scope == 'compatibility'
     name: zcashd compatibility smoke
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
@@ -86,7 +94,8 @@ jobs:
       - name: Run compatibility smoke suite
         run: make compat-test-smoke TEST_ZCASHD_PATH="$PWD/target/zcashd-compat/extracted/bin/zcashd"
 
-  full_unit:
+  test:
+    if: inputs.scope == 'all' || inputs.scope == 'extended'
     name: Full unit, lightwalletd, and indexer tests
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 49
@@ -104,7 +113,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
         with:
           toolchain: 1.100.0
-          cache: false
+          cache: ${{ inputs.scope == 'extended' }}
+          cache-key: ${{ inputs.runner }}-integration-55fd7f7536
       - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
         with:
           tool: cargo-nextest

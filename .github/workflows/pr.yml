@@ -1,0 +1,318 @@
+name: Zebra lint and crate benchmarks
+run-name: ${{ inputs.suite }} on ${{ inputs.runner }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner for every matrix job
+        type: choice
+        required: true
+        options:
+          - ubuntu-26.04
+          - luxor-ubuntu-medium-4c-8g
+          - luxor-ubuntu-large-plus-16c-32g
+      suite:
+        description: Full safe compute matrices to run
+        type: choice
+        required: true
+        options:
+          - lint
+          - test-crates
+          - both
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zebra-full-ci-benchmark-${{ inputs.runner }}-${{ inputs.suite }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUST_LIB_BACKTRACE: 1
+  RUST_LOG: info
+  COLORBT_SHOW_HIDDEN: 1
+
+jobs:
+  lint-clippy:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    name: lint clippy / ${{ matrix.type }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        type: [release, tests]
+        include:
+          - type: release
+            args: --workspace --all-targets
+            features: default-release-binaries
+          - type: tests
+            args: --workspace --all-targets
+            features: default-release-binaries proptest-impl lightwalletd-grpc-tests zebra-checkpoints
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          components: clippy
+          cache: false
+      - uses: ./.github/actions/setup-zebra-build
+      - run: cargo clippy ${{ matrix.args }} --features "${{ matrix.features }}"
+
+  lint-crate-checks:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-hack
+      - uses: ./.github/actions/setup-zebra-build
+      - run: cargo hack check --workspace
+
+  lint-msrv:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.91.0
+          rustflags: -D warnings
+          cache: false
+      - uses: ./.github/actions/setup-zebra-build
+      - run: cargo build --bin zebrad --package zebrad
+
+  lint-fmt:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+          cache: false
+      - run: cargo fmt --all -- --check
+
+  lint-no-test-deps:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - run: cargo tree --package zebrad -e=features,no-dev | grep -E "arbitrary|proptest" >/dev/null && exit 1 || exit 0
+
+  lint-check-cargo-lock:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: ./.github/actions/setup-zebra-build
+      - run: cargo check --locked --all-features --all-targets
+
+  lint-deny:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    name: lint deny ${{ matrix.checks }} / ${{ matrix.features }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        checks: [bans, sources, advisories, licenses]
+        features: ["", --features default-release-binaries, --all-features]
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - name: Check ${{ matrix.checks }} with ${{ matrix.features }}
+        uses: EmbarkStudios/cargo-deny-action@6c8f9facfa5047ec02d8485b6bf52b587b7777d1
+        with:
+          command: check ${{ matrix.checks }} ${{ matrix.features == '--all-features' && '--allow banned' || '--allow unmatched-skip-root' }}
+          arguments: --workspace ${{ matrix.features }}
+
+  lint-hadolint:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: hadolint/hadolint-action@2332a7b74a6de0dda2e2221d575162eba76ba5e5
+        with:
+          dockerfile: docker/Dockerfile
+          failure-threshold: warning
+
+  lint-shellcheck:
+    if: inputs.suite == 'lint' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - name: Run shellcheck
+        run: find . -type f -name '*.sh' -not -path './target/*' -print0 | xargs -0 -r shellcheck --color=always
+      - uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4
+        with:
+          version: v1.25.2
+      - name: Check release and changelog scripts
+        run: |
+          .github/scripts/test-validate-release-changelogs.sh
+          .github/scripts/test-plan-release-versions.sh
+          .github/scripts/test-check-release-readiness.sh
+          .github/scripts/test-validate-pr-changelogs.sh
+          .github/scripts/test-merge-checkpoint-artifact.sh
+          .github/scripts/test-batch-release-changelogs.sh
+          .github/scripts/test-apply-release-plan.sh
+
+  test-crates-clippy:
+    if: inputs.suite == 'test-crates' || inputs.suite == 'both'
+    name: test-crates clippy / ${{ matrix.features }} / ${{ matrix.partition }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [default-features, no-default-features, all-features]
+        partition: [1/2, 2/2]
+        include:
+          - features: no-default-features
+            flags: --no-default-features
+          - features: all-features
+            flags: --all-features
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          components: clippy
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-hack
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Clippy default features
+        if: matrix.features == 'default-features'
+        env:
+          PARTITION: ${{ matrix.partition }}
+        run: cargo hack clippy --workspace --keep-going --partition "$PARTITION" -- -D warnings
+      - name: Clippy all targets
+        env:
+          FLAGS: ${{ matrix.flags }}
+          PARTITION: ${{ matrix.partition }}
+        run: cargo hack clippy --workspace --keep-going --partition "$PARTITION" --all-targets ${FLAGS:+"$FLAGS"} -- -D warnings
+
+  test-crates-link:
+    if: inputs.suite == 'test-crates' || inputs.suite == 'both'
+    name: test-crates link / ${{ matrix.features }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        features: [all-features, no-default-features]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        if: matrix.features == 'all-features'
+        with:
+          tool: cargo-hack
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Link all features
+        if: matrix.features == 'all-features'
+        run: cargo hack build --locked --bins --all-features -p zebra-fuzz-targets -p zebra-utils -p zebrad
+      - name: Link without default features
+        if: matrix.features == 'no-default-features'
+        run: cargo build --locked --bins --no-default-features -p zebrad
+
+  test-crates-msrv:
+    if: inputs.suite == 'test-crates' || inputs.suite == 'both'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ubuntu-26.04' && 40 || 20 }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - name: Extract MSRV
+        id: msrv
+        run: echo "version=$(grep 'rust-version' Cargo.toml | head -n1 | cut -d'\"' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+          rustflags: -D warnings
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-hack
+      - uses: ./.github/actions/setup-zebra-build
+      - run: cargo hack check --workspace --exclude zebrad --keep-going --all-features --all-targets
