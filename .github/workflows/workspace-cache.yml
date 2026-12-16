@@ -1,0 +1,138 @@
+name: Compare Zebra workspace caches
+run-name: Workspace cache / ${{ inputs.phase }}
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        type: choice
+        required: true
+        options: [seed, compare, workspace]
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUST_LIB_BACKTRACE: 1
+  RUST_LOG: info
+  COLORBT_SHOW_HIDDEN: 1
+
+jobs:
+  test:
+    name: ${{ inputs.phase }} / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(inputs.phase == 'compare' && '["control","workspace"]' || '["workspace"]') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      JUNIT_REPORT: target/nextest/ci/junit.xml
+      JUNIT_UNIT_REPORT: target/nextest/ci/junit-unit.xml
+      JUNIT_LIGHTWALLETD_REPORT: target/nextest/ci/junit-lightwalletd.xml
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: ${{ inputs.phase == 'seed' && '55fd7f7536649fa1dda1fb5dd61523ceb9c306cc' || 'e3b015b828f7ff40a0613e05a229da8ae3da8962' }}
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
+        with:
+          toolchain: 1.100.0
+          cache-key: ${{ matrix.mode == 'control' && 'ubuntu-26.04-integration-55fd7f7536' || 'unit-tests-1.100.0-ci-test' }}
+          cache-workspace-crates: ${{ matrix.mode == 'workspace' }}
+          cache-directories: ${{ matrix.mode == 'workspace' && format('{0}/unit-test-trees', runner.temp) || '' }}
+          cache-on-failure: false
+          cache-save-if: ${{ github.ref == 'refs/heads/main' && inputs.phase == 'seed' }}
+      - name: Restore source timestamps for unchanged workspace crates
+        if: matrix.mode == 'workspace'
+        shell: bash
+        run: |
+          # A fresh checkout makes even identical sources newer than Cargo's cached
+          # fingerprints. Keep a pre-build timestamp with each crate's Git tree.
+          stamps="$RUNNER_TEMP/unit-test-trees"
+          mkdir -p "$stamps"
+          for manifest in */Cargo.toml; do
+            crate=${manifest%/*}
+            tree=$(git rev-parse "HEAD:$crate")
+            stamp="$stamps/$crate"
+            if [[ -f "$stamp" && $(<"$stamp") == "$tree" ]] && git diff --quiet HEAD -- "$crate/"; then
+              echo "Unchanged crate: $crate"
+              git ls-files -z -- "$crate/" | xargs -0 -r touch -ch -r "$stamp" --
+            else
+              echo "$tree" > "$stamp"
+            fi
+          done
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468 #v2.79.3
+        with:
+          tool: cargo-nextest
+      - id: setup
+        uses: ./.github/actions/setup-zebra-build
+
+      - name: Run unit tests
+        # Many of the slowest tests wait on timers or peers rather than the CPU, so run twice as many
+        # tests as the runner has CPUs.
+        run: |
+          cpus=$(nproc)
+          # Up to two grouped proof-heavy test processes can run at once.
+          export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
+          echo "Running the tests on $cpus CPUs"
+          rm -f "$JUNIT_REPORT" "$JUNIT_UNIT_REPORT"
+          status=0
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test || status=$?
+          if [ -f "$JUNIT_REPORT" ]; then
+            mv "$JUNIT_REPORT" "$JUNIT_UNIT_REPORT"
+          fi
+          exit "$status"
+
+      - name: Check exact Nextest selectors
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import tomllib
+
+          with open(".config/nextest.toml", "rb") as config_file:
+              profiles = tomllib.load(config_file)["profile"]
+
+          selectors = set()
+          for profile in profiles.values():
+              filters = [profile.get("default-filter", "")]
+              filters.extend(override.get("filter", "") for override in profile.get("overrides", []))
+              for expression in filters:
+                  selectors.update(re.findall(r"\btest\(\s*=\s*([^\s)]+)\s*\)", expression))
+
+          # List with the features of the tier aliases, so the listing reuses the test build.
+          with open(".cargo/config.toml", "rb") as config_file:
+              alias = tomllib.load(config_file)["alias"]["test-tier"]
+          features = alias[alias.index("--features") + 1]
+          inventory = json.loads(subprocess.check_output([
+              "cargo", "nextest", "list", "--profile", "ci", "--cargo-profile", "ci-test",
+              "--locked", "--features", features, "--run-ignored=all",
+              "--ignore-default-filter", "--message-format", "json",
+          ]))
+          tests = {name for suite in inventory["rust-suites"].values() for name in suite["testcases"]}
+          missing = sorted(selectors - tests)
+          if missing:
+              raise SystemExit("Exact Nextest selectors missing from the test inventory:\n" + "\n".join(missing))
+          print(f"Checked {len(selectors)} exact Nextest selectors.")
+          PY
+
+      - name: Install lightwalletd
+        id: lightwalletd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: ./.github/actions/install-lightwalletd
+
+      - name: Run lightwalletd tests
+        if: ${{ !cancelled() && steps.lightwalletd.outcome == 'success' }}
+        run: |
+          rm -f "$JUNIT_REPORT" "$JUNIT_LIGHTWALLETD_REPORT"
+          status=0
+          cargo test-integration --profile ci --cargo-profile ci-test --run-ignored only -E 'test(/^integration::lightwalletd::/)' || status=$?
+          if [ -f "$JUNIT_REPORT" ]; then
+            mv "$JUNIT_REPORT" "$JUNIT_LIGHTWALLETD_REPORT"
+          fi
+          exit "$status"
