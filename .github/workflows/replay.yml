@@ -7,6 +7,10 @@ on:
         type: choice
         required: true
         options: [seed, unchanged, zebrad, chain-rpc, release, network-seed, network]
+      parallel_indexer:
+        type: boolean
+        description: Run the indexer suite on a separate 4-vCPU runner for candidate revisions
+        default: false
       incremental:
         type: boolean
         description: Reuse incremental compiler state
@@ -19,7 +23,11 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(inputs.parallel_indexer && !endsWith(inputs.revision, 'seed') && '["main","indexer"]' || '["all"]') }}
+    runs-on: ${{ matrix.suite == 'indexer' && 'luxor-ubuntu-medium-4c-8g' || inputs.runner }}
     timeout-minutes: 10
     env:
       RUST_BACKTRACE: 1
@@ -83,12 +91,13 @@ jobs:
         if: inputs.incremental
         run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
       - name: Run unit and integration test tier
+        if: matrix.suite != 'indexer'
         run: |
           cpus=$(nproc)
           export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
           NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test
       - name: Check exact Nextest selectors
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite != 'indexer' && steps.setup.outcome == 'success' }}
         run: |
           python3 - <<'PY'
           import json
@@ -124,13 +133,13 @@ jobs:
 
       - name: Install lightwalletd
         id: lightwalletd
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite != 'indexer' && steps.setup.outcome == 'success' }}
         uses: ./zebra/.github/actions/install-lightwalletd
       - name: Run lightwalletd tests
         if: ${{ !cancelled() && steps.lightwalletd.outcome == 'success' }}
         run: cargo test-integration --profile ci --cargo-profile ci-test --run-ignored only -E 'test(/^integration::lightwalletd::/)'
       - name: Run indexer tests
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite != 'main' && steps.setup.outcome == 'success' }}
         run: |
           cpus=$(nproc)
           NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)'
