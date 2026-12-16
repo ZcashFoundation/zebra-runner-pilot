@@ -1,17 +1,8 @@
-name: Zebra Docker configurations, docs checks, coverage, and benches
+name: Zebra Docker configurations, docs checks, coverage
 on:
   workflow_dispatch:
 permissions:
   contents: read
-env:
-  BENCHES: |
-    criterion -p zebra-consensus --bench groth16
-    criterion -p zebra-consensus --bench halo2
-    criterion -p zebra-consensus --bench sapling
-    criterion -p zebra-chain --bench transaction
-    criterion -p zebra-chain --bench block --features bench
-    criterion -p zebra-chain --bench redpallas
-
 jobs:
   build-docker-image:
     name: Build Docker Image
@@ -247,42 +238,3 @@ jobs:
         env:
           PROPTEST_CASES: 1
           PROPTEST_MAX_SHRINK_ITERS: 0
-
-  benchmark:
-    runs-on: luxor-ubuntu-large-8c-16g
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
-        with:
-          repository: ZcashFoundation/zebra
-          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
-          persist-credentials: false
-
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
-        with:
-          toolchain: stable
-          cache: false
-          build-warnings: warn
-
-      - name: Install cargo-criterion
-        run: cargo install cargo-criterion --locked
-
-      - name: Run benchmarks
-        run: |
-          : > bench_output.json
-          while IFS= read -r bench; do
-            [ -z "$bench" ] && continue
-            echo "::group::cargo $bench"
-            # shellcheck disable=SC2086
-            cargo $bench --message-format=json >> bench_output.json
-            echo "::endgroup::"
-          done <<< "$BENCHES"
-
-      - name: Convert criterion JSON to github-action-benchmark format
-        run: |
-          jq -s '[.[] | select(.reason == "benchmark-complete") | {
-            name: .id,
-            unit: .typical.unit,
-            value: .typical.estimate,
-            range: "\(.typical.lower_bound as $lo | .typical.upper_bound as $hi | (($hi - $lo) / 2 | . * 100 | round / 100)) \(.typical.unit)"
-          }]' bench_output.json > bench_results.json
