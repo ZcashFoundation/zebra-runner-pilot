@@ -1,0 +1,99 @@
+name: Replay Zebra test jobs
+run-name: Zebra tests / ${{ inputs.revision }} / ${{ inputs.runner }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        type: choice
+        required: true
+        options: [seed, unchanged, zebrad, chain-rpc, release]
+      runner:
+        type: choice
+        required: true
+        options: [luxor-ubuntu-large-plus-16c-32g, luxor-ubuntu-large-8c-16g]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    env:
+      RUST_BACKTRACE: 1
+      RUST_LIB_BACKTRACE: 1
+      RUST_LOG: info
+      COLORBT_SHOW_HIDDEN: 1
+      CACHE_KEY: zebra-ci-test-1.100.0-79700cb943-v1
+    defaults:
+      run:
+        working-directory: zebra
+    steps:
+      - name: Restore the baseline checkout and build
+        if: inputs.revision != 'seed'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: |
+            zebra
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ env.CACHE_KEY }}
+          fail-on-cache-miss: true
+      - name: Switch to the selected Zebra revision
+        working-directory: .
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          baseline=79700cb943d4f9cdcf5de8c9c7b64bfc3634ba24
+          case "$REVISION" in
+            seed) git init zebra; rev=$baseline ;;
+            unchanged) rev=$baseline ;;
+            zebrad) rev=3543577cc21c7748f4b12f20c968bbc261e6aeb4 ;;
+            chain-rpc) rev=3e87c6ab44a17d0fc9c4d81ee07a1057825116d8 ;;
+            release) rev=55fd7f7536649fa1dda1fb5dd61523ceb9c306cc ;;
+            *) exit 1 ;;
+          esac
+          cd zebra
+          if [[ "$REVISION" != seed ]]; then
+            test "$(git rev-parse HEAD)" = "$baseline"
+            git clean -qfdx -e target/
+            git diff --exit-code HEAD
+          fi
+          git fetch --no-tags --depth=1 https://github.com/ZcashFoundation/zebra.git "$rev"
+          git checkout --detach "$rev"
+          test "$(git rev-parse HEAD)" = "$rev"
+          git show -s --format='%H %s'
+          nproc
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-nextest
+      - id: setup
+        uses: ./zebra/.github/actions/setup-zebra-build
+      - name: Run unit and integration test tier
+        run: |
+          cpus=$(nproc)
+          export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test
+      - name: Install lightwalletd
+        id: lightwalletd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: ./zebra/.github/actions/install-lightwalletd
+      - name: Run lightwalletd tests
+        if: ${{ !cancelled() && steps.lightwalletd.outcome == 'success' }}
+        run: cargo test-integration --profile ci --cargo-profile ci-test --run-ignored only -E 'test(/^integration::lightwalletd::/)'
+      - name: Run indexer tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cpus=$(nproc)
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)'
+      - name: Save only the pinned baseline
+        if: inputs.revision == 'seed' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: |
+            zebra
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ env.CACHE_KEY }}
