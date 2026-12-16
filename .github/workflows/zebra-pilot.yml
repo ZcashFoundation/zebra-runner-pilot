@@ -1,0 +1,75 @@
+name: Zebra runner pilot
+run-name: ${{ inputs.runner }} / ${{ inputs.suite }} / cache ${{ inputs.cache }}
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner for this single job
+        type: choice
+        required: true
+        options:
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - luxor-ubuntu-large-8c-16g
+          - luxor-ubuntu-large-plus-16c-32g
+      cache:
+        description: Restore and save the Rust build cache
+        type: boolean
+        default: false
+      suite:
+        description: Test scope
+        type: choice
+        required: true
+        options:
+          - smoke
+          - integration
+permissions:
+  contents: read
+concurrency: zebra-runner-pilot-${{ inputs.runner }}
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env:
+      RUST_BACKTRACE: 1
+      RUST_LIB_BACKTRACE: 1
+      RUST_LOG: info
+      COLORBT_SHOW_HIDDEN: 1
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - name: Record environment
+        run: |
+          git rev-parse HEAD
+          cat /etc/os-release
+          nproc
+          free -h
+          df -h .
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: ${{ inputs.cache }}
+          cache-key: ${{ inputs.runner }}-${{ inputs.suite }}-55fd7f7536
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-nextest
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Record dependencies
+        run: |
+          cargo nextest --version
+          dpkg-query -W librocksdb-dev clang protobuf-compiler
+      - name: Run tests
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: |
+          cpus=$(nproc)
+          export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
+          export NEXTEST_TEST_THREADS=$((2 * cpus))
+          if [[ "$SUITE" == smoke ]]; then
+            time cargo nextest run --locked -p zebra-chain --profile ci --cargo-profile ci-test
+          else
+            time cargo test-integration --profile ci --cargo-profile ci-test
+          fi
