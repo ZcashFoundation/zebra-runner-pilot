@@ -1,0 +1,129 @@
+name: Zebra runner extras
+run-name: ${{ inputs.runner }} / safe PR extras
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner for these benchmark jobs
+        type: choice
+        required: true
+        options:
+          - ubuntu-26.04
+          - luxor-ubuntu-medium-4c-8g
+          - luxor-ubuntu-large-plus-16c-32g
+permissions:
+  contents: read
+concurrency:
+  group: zebra-runner-extras-${{ inputs.runner }}
+  cancel-in-progress: false
+jobs:
+  docs:
+    name: Book and docs
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: jontze/action-mdbook@6c0be56d14c4bf16861b00af61f50ff7400ce502
+        with:
+          mdbook-version: ~0.5
+          use-linkcheck: true
+          use-mermaid: true
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: nightly-2026-09-04
+          cache: false
+          build-warnings: warn
+          rustflags: -D warnings
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Build book
+        run: mdbook build book --dest-dir "$(pwd)"/target/docs
+        env:
+          RUSTDOCFLAGS: --html-in-header katex-header.html -A rustdoc::private_intra_doc_links -D warnings
+      - name: Build internal docs
+        run: cargo doc --no-deps --workspace --all-features --document-private-items --target-dir "$(pwd)"/target/internal
+        env:
+          RUSTDOCFLAGS: --html-in-header katex-header.html -A rustdoc::private_intra_doc_links --cfg docsrs --show-type-layout --generate-link-to-definition --enable-index-page -Zunstable-options
+
+  docker:
+    name: Docker local build and smoke test
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - name: Build runtime image locally
+        run: docker build --target runtime --file docker/Dockerfile --tag zebrad-runtime:pilot .
+      - name: Verify image starts without external network access
+        run: docker run --rm --network none --entrypoint zebrad zebrad-runtime:pilot --version
+
+  zcashd_compat:
+    name: zcashd compatibility smoke
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-nextest
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Prepare pinned zcashd sidecar
+        run: make compat-zcashd-prepare
+      - name: Run compatibility smoke suite
+        run: make compat-test-smoke TEST_ZCASHD_PATH="$PWD/target/zcashd-compat/extracted/bin/zcashd"
+
+  full_unit:
+    name: Full unit, lightwalletd, and indexer tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 49
+    env:
+      RUST_BACKTRACE: 1
+      RUST_LIB_BACKTRACE: 1
+      RUST_LOG: info
+      COLORBT_SHOW_HIDDEN: 1
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          toolchain: 1.100.0
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468
+        with:
+          tool: cargo-nextest
+      - id: setup
+        uses: ./.github/actions/setup-zebra-build
+      - name: Run unit and integration test tier
+        run: |
+          cpus=$(nproc)
+          export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test
+      - name: Install lightwalletd
+        id: lightwalletd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: ./.github/actions/install-lightwalletd
+      - name: Run lightwalletd tests
+        if: ${{ !cancelled() && steps.lightwalletd.outcome == 'success' }}
+        run: cargo test-integration --profile ci --cargo-profile ci-test --run-ignored only -E 'test(/^integration::lightwalletd::/)'
+      - name: Run indexer tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cpus=$(nproc)
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)'
