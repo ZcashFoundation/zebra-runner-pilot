@@ -1,0 +1,49 @@
+name: Replay Zebra API diff
+run-name: Zebra API diff / ${{ inputs.mode }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [seed, cold, warm]
+permissions:
+  contents: read
+jobs:
+  api:
+    runs-on: luxor-ubuntu-large-plus-16c-32g
+    timeout-minutes: 12
+    env:
+      BASE: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+      CANDIDATE: 2aff943e0794cd6e8b2eda6ddbedcaf0679fd16b
+      ZC_FEATURES: exclude:proptest-impl,fuzzing,bench
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: ${{ inputs.mode == 'seed' && env.BASE || env.CANDIDATE }}
+          fetch-depth: ${{ inputs.mode == 'seed' && '1' || '0' }}
+          persist-credentials: false
+      - name: Verify the fork point
+        run: test "$(git merge-base "$BASE" HEAD)" = "$BASE"
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Restore baseline rustdoc
+        if: inputs.mode == 'warm'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: target/zc-cache/${{ env.BASE }}.*
+          key: zc-cache-v0.8.1-${{ env.BASE }}
+          fail-on-cache-miss: true
+      - name: Diff the public API and dependencies
+        uses: ZcashFoundation/zc@b6140120caa4414571f0cf62d4d82cdec73344a8
+        with:
+          baseline: ${{ env.BASE }}
+          head: ${{ inputs.mode == 'seed' && env.BASE || '' }}
+          fail-on: error
+          features: ${{ env.ZC_FEATURES }}
+      - name: Save baseline rustdoc
+        if: inputs.mode == 'seed' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
+        with:
+          path: target/zc-cache/${{ env.BASE }}.*
+          key: zc-cache-v0.8.1-${{ env.BASE }}

@@ -6,7 +6,7 @@ on:
       revision:
         type: choice
         required: true
-        options: [seed, unchanged, zebrad, chain-rpc, release]
+        options: [seed, unchanged, zebrad, chain-rpc, release, network-seed, network]
       runner:
         type: choice
         required: true
@@ -22,13 +22,13 @@ jobs:
       RUST_LIB_BACKTRACE: 1
       RUST_LOG: info
       COLORBT_SHOW_HIDDEN: 1
-      CACHE_KEY: zebra-ci-test-1.100.0-79700cb943-v1
+      CACHE_KEY: zebra-ci-test-1.100.0-${{ startsWith(inputs.revision, 'network') && '55fd7f7536' || '79700cb943' }}-v1
     defaults:
       run:
         working-directory: zebra
     steps:
       - name: Restore the baseline checkout and build
-        if: inputs.revision != 'seed'
+        if: "!endsWith(inputs.revision, 'seed')"
         uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae
         with:
           path: |
@@ -43,8 +43,12 @@ jobs:
           REVISION: ${{ inputs.revision }}
         run: |
           baseline=79700cb943d4f9cdcf5de8c9c7b64bfc3634ba24
+          if [[ "$REVISION" == network* ]]; then
+            baseline=55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          fi
           case "$REVISION" in
-            seed) git init zebra; rev=$baseline ;;
+            seed|network-seed) git init zebra; rev=$baseline ;;
+            network) rev=2aff943e0794cd6e8b2eda6ddbedcaf0679fd16b ;;
             unchanged) rev=$baseline ;;
             zebrad) rev=3543577cc21c7748f4b12f20c968bbc261e6aeb4 ;;
             chain-rpc) rev=3e87c6ab44a17d0fc9c4d81ee07a1057825116d8 ;;
@@ -52,7 +56,7 @@ jobs:
             *) exit 1 ;;
           esac
           cd zebra
-          if [[ "$REVISION" != seed ]]; then
+          if [[ "$REVISION" != *seed ]]; then
             test "$(git rev-parse HEAD)" = "$baseline"
             git clean -qfdx -e target/
             git diff --exit-code HEAD
@@ -76,6 +80,41 @@ jobs:
           cpus=$(nproc)
           export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
           NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test
+      - name: Check exact Nextest selectors
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import tomllib
+
+          with open(".config/nextest.toml", "rb") as config_file:
+              profiles = tomllib.load(config_file)["profile"]
+
+          selectors = set()
+          for profile in profiles.values():
+              filters = [profile.get("default-filter", "")]
+              filters.extend(override.get("filter", "") for override in profile.get("overrides", []))
+              for expression in filters:
+                  selectors.update(re.findall(r"\btest\(\s*=\s*([^\s)]+)\s*\)", expression))
+
+          # List with the features of the tier aliases, so the listing reuses the test build.
+          with open(".cargo/config.toml", "rb") as config_file:
+              alias = tomllib.load(config_file)["alias"]["test-tier"]
+          features = alias[alias.index("--features") + 1]
+          inventory = json.loads(subprocess.check_output([
+              "cargo", "nextest", "list", "--profile", "ci", "--cargo-profile", "ci-test",
+              "--locked", "--features", features, "--run-ignored=all",
+              "--ignore-default-filter", "--message-format", "json",
+          ]))
+          tests = {name for suite in inventory["rust-suites"].values() for name in suite["testcases"]}
+          missing = sorted(selectors - tests)
+          if missing:
+              raise SystemExit("Exact Nextest selectors missing from the test inventory:\n" + "\n".join(missing))
+          print(f"Checked {len(selectors)} exact Nextest selectors.")
+          PY
+
       - name: Install lightwalletd
         id: lightwalletd
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -89,7 +128,7 @@ jobs:
           cpus=$(nproc)
           NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)'
       - name: Save only the pinned baseline
-        if: inputs.revision == 'seed' && github.ref == 'refs/heads/main'
+        if: endsWith(inputs.revision, 'seed') && github.ref == 'refs/heads/main'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
         with:
           path: |
