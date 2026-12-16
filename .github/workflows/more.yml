@@ -1,0 +1,288 @@
+name: Zebra Docker configurations, docs checks, coverage, and benches
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  BENCHES: |
+    criterion -p zebra-consensus --bench groth16
+    criterion -p zebra-consensus --bench halo2
+    criterion -p zebra-consensus --bench sapling
+    criterion -p zebra-chain --bench transaction
+    criterion -p zebra-chain --bench block --features bench
+    criterion -p zebra-chain --bench redpallas
+
+jobs:
+  build-docker-image:
+    name: Build Docker Image
+    permissions:
+      contents: read
+    runs-on: luxor-ubuntu-large-plus-16c-32g
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd #v4.0.0
+        with:
+          cleanup: ${{ runner.environment != 'github-hosted' }}
+      - name: Build local image
+        id: docker_build
+        uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f #v7.1.0
+        with:
+          target: runtime
+          context: .
+          file: docker/Dockerfile
+          tags: zebrad-runtime:${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/zebrad-runtime.tar
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a #v7.0.1
+        with:
+          name: zebrad-runtime
+          path: ${{ runner.temp }}/zebrad-runtime.tar
+          retention-days: 1
+
+  test-configurations:
+    name: Test ${{ matrix.name }}
+    needs: build-docker-image
+    permissions:
+      contents: read
+    runs-on: luxor-ubuntu-medium-4c-8g
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: privilege-drop
+            name: Privilege drop
+            env_vars: ""
+            test_cmd: id
+            grep_patterns: -e "uid=10001\\(zebra\\).*gid=10001\\(zebra\\)"
+
+          - id: default-conf
+            name: Default config
+            env_vars: ""
+            grep_patterns: -e "resolved seed peer IP addresses.*mainnet"
+
+          - id: testnet-conf
+            name: Testnet config
+            env_vars: -e ZEBRA_NETWORK__NETWORK=Testnet
+            grep_patterns: -e "resolved seed peer IP addresses.*testnet"
+
+          - id: custom-conf
+            name: Custom config
+            env_vars: -v $GITHUB_WORKSPACE/zebrad/tests/common/configs/custom-conf.toml:/tmp/custom-conf.toml:ro -e CONFIG_FILE_PATH=/tmp/custom-conf.toml
+            grep_patterns: -e "extra_coinbase_data:\\sSome\\(ExtraCoinbaseData\\(\\\"Do you even shield\\?\\\"\\)\\)"
+
+          - id: rpc-conf
+            name: RPC config
+            env_vars: -e ZEBRA_RPC__LISTEN_ADDR=0.0.0.0:8232
+            grep_patterns: -e "Opened RPC endpoint at.*0.0.0.0:8232"
+
+          - id: rpc-custom-conf
+            name: RPC with custom port
+            env_vars: -e ZEBRA_RPC__LISTEN_ADDR=127.0.0.1:28232
+            grep_patterns: -e "Opened RPC endpoint at.*127.0.0.1:28232"
+
+          - id: rpc-cookie-conf
+            name: RPC with custom cookie dir
+            env_vars: -e ZEBRA_RPC__LISTEN_ADDR=0.0.0.0:8232 -e ZEBRA_RPC__ENABLE_COOKIE_AUTH=true -e ZEBRA_RPC__COOKIE_DIR=/home/zebra/.config/cookie
+            grep_patterns: -e "RPC auth cookie written to disk"
+
+          - id: custom-dirs-conf
+            name: Custom cache and cookie directories
+            env_vars: -e ZEBRA_STATE__CACHE_DIR=/tmp/zebra-cache
+            grep_patterns: -e "Opened Zebra state cache at /tmp/zebra-cache"
+
+          - id: nonroot-readonly-cache
+            name: Non-root with read-only root and group-writable cache
+            env_vars: --user 10001:10001 --cap-drop=ALL --read-only --tmpfs /home/zebra/.cache:rw,size=64m,uid=0,gid=10001,mode=0770 -e ZEBRA_NETWORK__NETWORK=Regtest -e ZEBRA_STATE__CACHE_DIR=/home/zebra/.cache/zebra
+            grep_patterns: -e "Opened Zebra state cache at /home/zebra/.cache/zebra"
+
+          - id: prometheus-feature
+            name: Prometheus metrics
+            env_vars: -e ZEBRA_METRICS__ENDPOINT_ADDR=0.0.0.0:9999
+            grep_patterns: -e "0.0.0.0:9999"
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+
+      - name: Download artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c #v8.0.1
+        with:
+          name: zebrad-runtime
+          path: ${{ runner.temp }}
+
+      - name: Load image
+        run: |
+          docker load --input ${{ runner.temp }}/zebrad-runtime.tar
+          docker image ls -a
+
+      - name: Run ${{ matrix.name }} test
+        env:
+          TEST_CMD: ${{ matrix.test_cmd }}
+        run: |
+          if [ -n "$TEST_CMD" ]; then
+            OUTPUT=$(docker run --rm ${{ matrix.env_vars }} zebrad-runtime:${{ github.sha }} "$TEST_CMD")
+            echo "Output: $OUTPUT"
+            if echo "$OUTPUT" | grep --extended-regexp ${{ matrix.grep_patterns }}; then
+              echo "SUCCESS: Found expected pattern in output"
+              exit 0
+            else
+              echo "FAILURE: Expected pattern not found in output"
+              exit 1
+            fi
+          fi
+
+          docker run ${{ matrix.env_vars }} --detach --name ${{ matrix.id }} -t zebrad-runtime:${{ github.sha }} zebrad start
+          (
+            trap "" PIPE;
+            # shellcheck disable=SC2337
+            docker logs \
+            --tail all \
+            --follow \
+            ${{ matrix.id }} | \
+            tee --output-error=exit /dev/stderr | \
+            grep --max-count=1 --extended-regexp --color=always \
+            ${{ matrix.grep_patterns }}
+          )
+          LOGS_EXIT_STATUS=$?
+
+          echo "grep exit status: $LOGS_EXIT_STATUS"
+
+          docker stop ${{ matrix.id }}
+
+          EXIT_STATUS=$(docker wait ${{ matrix.id }} || echo "Error retrieving exit status");
+          echo "docker exit status: $EXIT_STATUS";
+
+          if [ $LOGS_EXIT_STATUS -ne 0 ]; then
+              echo "ERROR: Failed to find the expected pattern in logs. Check grep_patterns.";
+              exit 1;
+          else
+            echo "SUCCESS: Found the expected pattern in logs.";
+            exit 0;
+          fi
+
+  spell-check:
+    name: spell-check
+    permissions:
+      contents: read
+    runs-on: luxor-ubuntu-medium-4c-8g
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+
+      - name: Install codespell
+        run: pip install codespell
+
+      - name: Run codespell
+        run: codespell --config .codespellrc
+
+  markdown-lint:
+    name: markdown-lint
+    permissions:
+      contents: read
+    runs-on: luxor-ubuntu-medium-4c-8g
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e #v6.4.0
+        with:
+          node-version: "22"
+
+      - name: Install markdownlint-cli
+        run: npm install -g markdownlint-cli
+
+      - name: Run markdownlint
+        run: |
+          markdownlint "**/*.md" \
+            --ignore node_modules \
+            --ignore target \
+            --ignore .git \
+            --config .trunk/configs/.markdownlint.yaml
+
+  run-coverage:
+    runs-on: luxor-ubuntu-large-8c-16g
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+          cache: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468 #v2.79.3
+        with:
+          tool: cargo-llvm-cov,nextest
+      - uses: ./.github/actions/setup-zebra-build
+      - name: Run coverage tests
+        run: |
+          cargo llvm-cov --no-report nextest
+          cargo llvm-cov report --lcov --output-path lcov.info
+        env:
+          PROPTEST_CASES: 1
+          PROPTEST_MAX_SHRINK_ITERS: 0
+
+  benchmark:
+    runs-on: luxor-ubuntu-large-8c-16g
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+          build-warnings: warn
+
+      - name: Install cargo-criterion
+        run: cargo install cargo-criterion --locked
+
+      - name: Run benchmarks
+        run: |
+          : > bench_output.json
+          while IFS= read -r bench; do
+            [ -z "$bench" ] && continue
+            echo "::group::cargo $bench"
+            # shellcheck disable=SC2086
+            cargo $bench --message-format=json >> bench_output.json
+            echo "::endgroup::"
+          done <<< "$BENCHES"
+
+      - name: Convert criterion JSON to github-action-benchmark format
+        run: |
+          jq -s '[.[] | select(.reason == "benchmark-complete") | {
+            name: .id,
+            unit: .typical.unit,
+            value: .typical.estimate,
+            range: "\(.typical.lower_bound as $lo | .typical.upper_bound as $hi | (($hi - $lo) / 2 | . * 100 | round / 100)) \(.typical.unit)"
+          }]' bench_output.json > bench_results.json
