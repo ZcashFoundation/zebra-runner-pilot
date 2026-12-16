@@ -1,5 +1,5 @@
 name: Replay Zebra test jobs
-run-name: Zebra tests / ${{ inputs.revision }} / ${{ inputs.runner }}
+run-name: Zebra tests / ${{ inputs.revision }} / ${{ inputs.runner }} / ${{ inputs.incremental && 'incremental' || 'standard' }}
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +7,10 @@ on:
         type: choice
         required: true
         options: [seed, unchanged, zebrad, chain-rpc, release, network-seed, network]
+      incremental:
+        type: boolean
+        description: Reuse incremental compiler state
+        default: false
       runner:
         type: choice
         required: true
@@ -22,7 +26,7 @@ jobs:
       RUST_LIB_BACKTRACE: 1
       RUST_LOG: info
       COLORBT_SHOW_HIDDEN: 1
-      CACHE_KEY: zebra-ci-test-1.100.0-${{ startsWith(inputs.revision, 'network') && '55fd7f7536' || '79700cb943' }}-v1
+      CACHE_KEY: zebra-ci-test-1.100.0-${{ startsWith(inputs.revision, 'network') && '55fd7f7536' || '79700cb943' }}-v1${{ inputs.incremental && '-incremental' || '' }}
     defaults:
       run:
         working-directory: zebra
@@ -75,6 +79,9 @@ jobs:
           tool: cargo-nextest
       - id: setup
         uses: ./zebra/.github/actions/setup-zebra-build
+      - name: Enable incremental compilation
+        if: inputs.incremental
+        run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
       - name: Run unit and integration test tier
         run: |
           cpus=$(nproc)
@@ -127,6 +134,9 @@ jobs:
         run: |
           cpus=$(nproc)
           NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)'
+      - name: Report the incremental build size
+        if: inputs.incremental
+        run: du -sh target/ci-test/incremental target
       - name: Save only the pinned baseline
         if: endsWith(inputs.revision, 'seed') && github.ref == 'refs/heads/main'
         uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae
