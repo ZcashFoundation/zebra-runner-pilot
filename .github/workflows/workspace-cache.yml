@@ -57,7 +57,10 @@ jobs:
             crate=${manifest%/*}
             tree=$(git rev-parse "HEAD:$crate")
             stamp="$stamps/$crate"
-            if [[ -f "$stamp" && $(<"$stamp") == "$tree" ]] && git diff --quiet HEAD -- "$crate/"; then
+            if ! git diff --quiet HEAD -- "$crate/"; then
+              # A build from modified files cannot seed a cache for the committed tree.
+              rm -f -- "$stamp"
+            elif [[ -f "$stamp" && $(<"$stamp") == "$tree" ]]; then
               echo "Unchanged crate: $crate"
               git ls-files -z -- "$crate/" | xargs -0 -r touch -ch -r "$stamp" --
             else
