@@ -1,0 +1,100 @@
+name: Unsigned Linux release benchmark
+run-name: Release build / ${{ inputs.runner }}
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        required: true
+        options:
+          - ubuntu-22.04
+          - luxor-ubuntu-medium-4c-8g
+          - luxor-ubuntu-large-plus-16c-32g
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-gnu
+      VERSION: 0.0.0-test
+      FEATURES: default-release-binaries
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          repository: ZcashFoundation/zebra
+          ref: 55fd7f7536649fa1dda1fb5dd61523ceb9c306cc
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30
+        with:
+          cache: false
+          build-warnings: warn
+      - name: Prepare build script
+        run: |
+          nproc
+          free -h
+          cat > .pilot-build.sh <<'SCRIPT'
+          set -euo pipefail
+
+          if [ -z "${VERSION}" ]; then
+            echo "::error::version must not be empty"
+            exit 1
+          fi
+
+          SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+          export SOURCE_DATE_EPOCH
+          # Keep build-host paths out of the binary.
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=/zebra --remap-path-prefix=${HOME}/.cargo=/cargo"
+          export CARGO_PROFILE_RELEASE_STRIP=symbols
+          # ROCKSDB_LIB_DIR is left unset so librocksdb-sys builds and links RocksDB
+          # statically; the binary then depends only on glibc and libstdc++.
+          cargo build --locked --release --features "${FEATURES}" --package zebrad --bin zebrad
+
+          # Documented floor for Zebra's pre-built binaries (Ubuntu 22.04+,
+          # Debian 12+, RHEL 9+, Amazon Linux 2023). Bump together with
+          # book/src/user/install.md if you raise this.
+          MAX_GLIBC=2.34
+          # `|| floor=""` keeps pipefail from aborting before the explicit check.
+          floor=$(objdump -T target/release/zebrad | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -V | tail -1) || floor=""
+          if [ -z "${floor}" ]; then
+            echo "::error::could not parse glibc floor from zebrad"
+            exit 1
+          fi
+          echo "glibc floor: ${floor}"
+          if [ "$(printf '%s\n%s\n' "${floor}" "${MAX_GLIBC}" | sort -V | tail -1)" != "${MAX_GLIBC}" ]; then
+            echo "::error::glibc floor ${floor} exceeds documented ${MAX_GLIBC}"
+            exit 1
+          fi
+
+          stage="zebrad-${VERSION}-${TARGET}"
+          mkdir -p "dist/${stage}"
+          cp target/release/zebrad "dist/${stage}/zebrad"
+          cp LICENSE-APACHE LICENSE-MIT README.md "dist/${stage}/"
+          tar --sort=name --owner=0 --group=0 --numeric-owner \
+            --mtime="@${SOURCE_DATE_EPOCH}" \
+            -cf - -C "dist/${stage}" zebrad LICENSE-APACHE LICENSE-MIT README.md \
+            | gzip -n > "dist/${stage}.tar.gz"
+          rm -rf "dist/${stage}"
+          ( cd dist && sha256sum "${stage}.tar.gz" > "${stage}.tar.gz.sha256" )
+
+          (cd dist && sha256sum -c *.sha256)
+          SCRIPT
+      - name: Build on Ubuntu 22.04
+        if: inputs.runner == 'ubuntu-22.04'
+        run: |
+          .github/scripts/apt-install.sh clang libclang-dev cmake protobuf-compiler
+          time bash .pilot-build.sh
+      - name: Build in Ubuntu 22.04 on Luxor
+        if: inputs.runner != 'ubuntu-22.04'
+        run: |
+          docker run --rm -v "$PWD:/zebra" -w /zebra -v "$HOME/.rustup:/root/.rustup:ro" \
+            -v "$HOME/.cargo/bin:/root/.cargo/bin:ro" -e VERSION -e TARGET -e FEATURES \
+            -e GITHUB_WORKSPACE=/zebra -e DEBIAN_FRONTEND=noninteractive ubuntu:22.04 bash -euc '
+              export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -qq
+              apt-get install -y --no-install-recommends git ca-certificates build-essential clang libclang-dev cmake protobuf-compiler pkg-config libssl-dev python3
+              git config --global --add safe.directory /zebra
+              rustc -V
+              time bash .pilot-build.sh
+            '
