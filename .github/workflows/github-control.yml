@@ -1,0 +1,170 @@
+name: Zebra GitHub test control
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  RUST_LIB_BACKTRACE: 1
+  RUST_LOG: info
+  COLORBT_SHOW_HIDDEN: 1
+
+jobs:
+  test:
+    name: GitHub control / ${{ matrix.change }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - change: network
+            revision: 2aff943e0794cd6e8b2eda6ddbedcaf0679fd16b
+          - change: chain-rpc
+            revision: 3e87c6ab44a17d0fc9c4d81ee07a1057825116d8
+    env:
+      JUNIT_REPORT: target/nextest/ci/junit.xml
+      JUNIT_UNIT_REPORT: target/nextest/ci/junit-unit.xml
+      JUNIT_INDEXER_REPORT: target/nextest/ci/junit-indexer.xml
+      JUNIT_LIGHTWALLETD_REPORT: target/nextest/ci/junit-lightwalletd.xml
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd #v6.0.2
+        with:
+          repository: ZcashFoundation/zebra
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 #v2.0.1
+        with:
+          toolchain: 1.100.0
+          cache-key: ubuntu-26.04-integration-55fd7f7536
+          cache-save-if: false
+      - uses: taiki-e/install-action@65851e10cd6c377f11a60e600abc07cb08643468 #v2.79.3
+        with:
+          tool: cargo-nextest
+      - id: setup
+        uses: ./.github/actions/setup-zebra-build
+
+      - name: Run unit tests
+        # Many of the slowest tests wait on timers or peers rather than the CPU, so run twice as many
+        # tests as the runner has CPUs.
+        run: |
+          cpus=$(nproc)
+          # Up to two grouped proof-heavy test processes can run at once.
+          export RAYON_NUM_THREADS=$((cpus > 4 ? cpus / 2 : cpus))
+          echo "Running the tests on $cpus CPUs"
+          rm -f "$JUNIT_REPORT" "$JUNIT_UNIT_REPORT"
+          status=0
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo test-integration --profile ci --cargo-profile ci-test || status=$?
+          if [ -f "$JUNIT_REPORT" ]; then
+            mv "$JUNIT_REPORT" "$JUNIT_UNIT_REPORT"
+          fi
+          exit "$status"
+
+      - name: Check exact Nextest selectors
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          import tomllib
+
+          with open(".config/nextest.toml", "rb") as config_file:
+              profiles = tomllib.load(config_file)["profile"]
+
+          selectors = set()
+          for profile in profiles.values():
+              filters = [profile.get("default-filter", "")]
+              filters.extend(override.get("filter", "") for override in profile.get("overrides", []))
+              for expression in filters:
+                  selectors.update(re.findall(r"\btest\(\s*=\s*([^\s)]+)\s*\)", expression))
+
+          # List with the features of the tier aliases, so the listing reuses the test build.
+          with open(".cargo/config.toml", "rb") as config_file:
+              alias = tomllib.load(config_file)["alias"]["test-tier"]
+          features = alias[alias.index("--features") + 1]
+          inventory = json.loads(subprocess.check_output([
+              "cargo", "nextest", "list", "--profile", "ci", "--cargo-profile", "ci-test",
+              "--locked", "--features", features, "--run-ignored=all",
+              "--ignore-default-filter", "--message-format", "json",
+          ]))
+          tests = {name for suite in inventory["rust-suites"].values() for name in suite["testcases"]}
+          missing = sorted(selectors - tests)
+          if missing:
+              raise SystemExit("Exact Nextest selectors missing from the test inventory:\n" + "\n".join(missing))
+          print(f"Checked {len(selectors)} exact Nextest selectors.")
+          PY
+
+      - name: Install lightwalletd
+        id: lightwalletd
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        uses: ./.github/actions/install-lightwalletd
+
+      - name: Run lightwalletd tests
+        if: ${{ !cancelled() && steps.lightwalletd.outcome == 'success' }}
+        run: |
+          rm -f "$JUNIT_REPORT" "$JUNIT_LIGHTWALLETD_REPORT"
+          status=0
+          cargo test-integration --profile ci --cargo-profile ci-test --run-ignored only -E 'test(/^integration::lightwalletd::/)' || status=$?
+          if [ -f "$JUNIT_REPORT" ]; then
+            mv "$JUNIT_REPORT" "$JUNIT_LIGHTWALLETD_REPORT"
+          fi
+          exit "$status"
+
+      - name: Run zebra-state indexer tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          cpus=$(nproc)
+          rm -f "$JUNIT_REPORT" "$JUNIT_INDEXER_REPORT"
+          status=0
+          NEXTEST_TEST_THREADS=$((2 * cpus)) cargo nextest run --profile ci --cargo-profile ci-test --locked -p zebra-state --features indexer -E 'test(/indexer|intra_block_self_spend_chain/)' || status=$?
+          if [ -f "$JUNIT_REPORT" ]; then
+            mv "$JUNIT_REPORT" "$JUNIT_INDEXER_REPORT"
+          fi
+          exit "$status"
+
+      - name: Summarize flaky and failed unit tests
+        if: always()
+        continue-on-error: true
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          import xml.etree.ElementTree as ET
+
+          reports = [
+              ("unit", os.environ["JUNIT_UNIT_REPORT"]),
+              ("lightwalletd", os.environ["JUNIT_LIGHTWALLETD_REPORT"]),
+              ("indexer", os.environ["JUNIT_INDEXER_REPORT"]),
+          ]
+          found_reports = 0
+          rows = []
+          for suite, path in reports:
+              if not os.path.isfile(path):
+                  continue
+              found_reports += 1
+              for case in ET.parse(path).iter("testcase"):
+                  tags = {child.tag for child in case}
+                  if tags & {"failure", "error"}:
+                      status = "Failed"
+                  elif tags & {"flakyFailure", "flakyError"}:
+                      status = "Flaky"
+                  else:
+                      continue
+                  # Each flaky or rerun element is one attempt before the final result.
+                  attempts = 1 + sum(child.tag.startswith(("flaky", "rerun")) for child in case)
+                  rows.append(
+                      f"| {status} | {suite} | `{case.get('classname')} {case.get('name')}` | {attempts} |"
+                  )
+
+          print("## Unit test retries and failures\n")
+          if found_reports == 0:
+              print("No JUnit reports were generated.")
+          elif rows:
+              print("| Result | Suite | Test | Attempts |\n| --- | --- | --- | ---: |")
+              print("\n".join(rows))
+          else:
+              print("No flaky or failed tests.")
+          PY
